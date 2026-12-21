@@ -1,0 +1,84 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CP Party</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+body{font:16px/1.5 'IBM Plex Sans',sans-serif;background:#eef2f8;color:#14213d;max-width:620px;margin:auto;padding:20px}
+section{background:#fff;border-top:4px solid #14213d;padding:16px;margin:14px 0}
+input,button{font:inherit;padding:9px;margin:4px 0;border:1px solid #9aa8c0;border-radius:4px;box-sizing:border-box}
+input{width:100%}button{background:#1f4fd8;color:#fff;border:0;cursor:pointer;font-weight:600}
+button:disabled{opacity:.5}table{width:100%;border-collapse:collapse}td{padding:7px 4px;border-bottom:1px solid #dde3ee}
+td:last-child{text-align:right;font-weight:700}i{display:inline-block;width:11px;height:14px;border-radius:50%;margin-left:4px}
+#msg{color:#b3261e}h2{margin:0 0 6px}[hidden]{display:none}
+</style>
+<h1>CP Party</h1><p id="msg" role="alert"></p>
+<section id="join">
+  <label>Your Codeforces handle<input id="handle"></label>
+  <button onclick="enter('create')">Create a party</button>
+  <label>Or join with a code<input id="code" maxlength="6"></label>
+  <button onclick="enter('join')">Join party</button>
+</section>
+<div id="room" hidden>
+  <p>Party code <b id="pc"></b> <span id="clock"></span></p>
+  <section id="status"></section>
+  <section id="setup">
+    <label>Contest time (minutes)<input id="minutes" type="number" value="60"></label>
+    <label>Number of questions<input id="count" type="number" value="5"></label>
+    <label>Ratings, one per question (the last one repeats)<input id="ratings" value="800, 900, 1000, 1100, 1200"></label>
+    <label>Minutes others get after the first solve (0 = move on at once)<input id="grace" type="number" value="3"></label>
+    <button id="go" onclick="startGame()">Start contest</button>
+  </section>
+  <button id="skip" onclick="if(confirm('Skip this question?'))act('skip')">Skip question</button>
+  <section><h2>Leaderboard</h2><table id="board"></table></section>
+  <button onclick="leave()">Leave this screen</button>
+</div>
+<script>
+const $ = id => document.getElementById(id), COLORS = ['#d62828','#f4a300','#2a9d55','#1f4fd8','#8338ec','#e0479e','#0aa5b5','#8d5524'];
+const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+let me = JSON.parse(localStorage.getItem('cpparty') || 'null'), S, offset = 0;
+async function post(path, body) {
+  const j = await (await fetch('/' + path, { method: 'POST', body: JSON.stringify(body) })).json();
+  if (j.fail) throw new Error(j.fail);
+  return j;
+}
+async function enter(kind) {
+  $('msg').textContent = 'Checking your handle…';
+  try {
+    me = await post(kind, { handle: $('handle').value, code: $('code').value.trim() });
+    localStorage.setItem('cpparty', JSON.stringify(me)); $('msg').textContent = ''; act('state');
+  } catch (e) { $('msg').textContent = e.message; }
+}
+function leave() { localStorage.removeItem('cpparty'); location.reload(); }
+async function act(action, extra) {
+  if (!me) return;
+  try { S = await post(action, { ...me, ...extra }); offset = S.now - Date.now() / 1000; draw(); }
+  catch (e) { if (e.message === 'GONE') leave(); else $('msg').textContent = e.message; }
+}
+async function startGame() {
+  $('go').disabled = true; $('msg').textContent = 'Picking problems nobody has solved. This takes a few seconds…';
+  const v = {}; ['minutes','count','ratings','grace'].forEach(k => v[k] = $(k).value);
+  $('msg').textContent = ''; await act('start', v); $('go').disabled = false;
+}
+function draw() {
+  $('join').hidden = true; $('room').hidden = false; $('pc').textContent = S.code;
+  $('setup').hidden = !(S.host && (S.state === 'lobby' || S.state === 'done'));
+  $('skip').hidden = !(S.host && S.state === 'running');
+  const p = S.problem;
+  $('status').innerHTML = S.state === 'running' && p ?
+    `<h2>Question ${S.idx + 1} of ${S.total}: ${esc(p.name)}</h2><p>Rating ${p.rating}</p><p><a href="${p.url}" target="_blank">Open and submit on Codeforces</a></p><p>${S.solvers.length ? 'Solved by ' + S.solvers.map(esc).join(', ') + '. <b id="left"></b>' : 'No accepted solution yet.'}</p>` :
+    S.state === 'done' ? `<h2>Contest over</h2><p>${esc([...S.players].sort((a, b) => b.score - a.score)[0].handle)} tops the board.</p>` :
+    S.state === 'starting' ? 'Picking problems…' : 'Share the party code with your friends. The person who created the party starts the contest.';
+  if (S.error) $('status').innerHTML += `<p>${esc(S.error)}</p>`;
+  $('board').innerHTML = [...S.players].sort((a, b) => b.score - a.score).map((x, i) => {
+    const dots = (S.history || []).map(h => h.results.some(r => r.handle === x.handle) ? `<i title="Question ${h.n + 1}" style="background:${COLORS[h.n % 8]}"></i>` : '').join('');
+    return `<tr><td>${i + 1}</td><td>${esc(x.handle)}${x.handle === S.me ? ' (you)' : ''}${dots}</td><td>${x.score}</td></tr>`;
+  }).join('');
+}
+const fmt = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+setInterval(() => {
+  if (!S || S.state !== 'running') return $('clock').textContent = '';
+  const t = Date.now() / 1000 + offset;
+  $('clock').textContent = ', time left ' + fmt(S.end - t);
+  if ($('left')) $('left').textContent = S.closes > t ? 'Question closes in ' + fmt(S.closes - t) : 'Checking final results…';
+}, 500);
+(async function poll() { await act('state'); setTimeout(poll, 2500); })();
+</script>
